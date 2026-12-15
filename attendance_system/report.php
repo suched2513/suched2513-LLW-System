@@ -10,12 +10,22 @@ $pageSubtitle = 'สรุปยอดรวมสถานะการเช็
 $subject_filter_tid = $_SESSION['llw_role'] === 'super_admin' ? 0 : (int)$teacher_id;
 $selected_semester = isset($_GET['semester']) ? (int)$_GET['semester'] : 0;
 $subjects = getTeacherSubjects($subject_filter_tid, $pdo, $selected_semester);
+$current_sem = llw_current_semester();
+// เรียงให้วิชาของภาคเรียนปัจจุบันขึ้นก่อนใน dropdown
+usort($subjects, function ($a, $b) use ($current_sem) {
+    $aCur = ((int)($a['semester'] ?? 1) === $current_sem) ? 0 : 1;
+    $bCur = ((int)($b['semester'] ?? 1) === $current_sem) ? 0 : 1;
+    if ($aCur !== $bCur) return $aCur <=> $bCur;
+    $semCmp = ((int)($b['semester'] ?? 1)) <=> ((int)($a['semester'] ?? 1));
+    if ($semCmp !== 0) return $semCmp;
+    return strcmp((string)($a['subject_code'] ?? ''), (string)($b['subject_code'] ?? ''));
+});
 $selected_subject_id = $_GET['subject_id'] ?? '';
-$_defTerm = llw_get_term_dates($pdo, llw_current_academic_year(), $selected_semester > 0 ? $selected_semester : llw_current_semester());
+$_defTerm = llw_get_term_dates($pdo, llw_current_academic_year(), $selected_semester > 0 ? $selected_semester : $current_sem);
 $start_date = $_GET['start_date'] ?? $_defTerm['start'];
 $end_date = $_GET['end_date'] ?? $_defTerm['end'];
 
-$report_data = []; $subject_info = null; $total_sessions = 0;
+$report_data = []; $subject_info = null; $total_sessions = 0; $alt_attendance = null;
 
 if ($selected_subject_id) {
     $subject_info = getSubjectById($selected_subject_id, $pdo);
@@ -24,6 +34,16 @@ if ($selected_subject_id) {
     $s2 = $pdo->prepare("SELECT COUNT(DISTINCT CONCAT(date,'_',period)) as sessions FROM att_attendance WHERE subject_id=:sid AND date BETWEEN :sd AND :ed");
     $s2->execute(['sid'=>$selected_subject_id,'sd'=>$start_date,'ed'=>$end_date]);
     $total_sessions = (int)$s2->fetchColumn();
+
+    // หากไม่พบการเช็คชื่อในช่วงวันที่ที่เลือก ให้ตรวจสอบว่าวิชานี้มีข้อมูลในช่วงวันที่อื่นหรือไม่
+    if ($total_sessions === 0) {
+        $sAlt = $pdo->prepare("SELECT MIN(date) AS min_d, MAX(date) AS max_d, COUNT(DISTINCT CONCAT(date,'_',period)) AS cnt FROM att_attendance WHERE subject_id=:sid");
+        $sAlt->execute(['sid'=>$selected_subject_id]);
+        $altRow = $sAlt->fetch();
+        if ($altRow && (int)$altRow['cnt'] > 0) {
+            $alt_attendance = $altRow;
+        }
+    }
 
     // เลือก query ตามประเภทวิชา
     if (!empty($subject_info['is_elective'])) {
@@ -156,6 +176,33 @@ require_once '../components/layout_start.php';
         $ms_count   = count(array_filter($report_data, fn($r) => $total_sessions > 0 && round(($r['count_come'] / $total_sessions) * 100, 1) < 80));
         $warn_count = count(array_filter($report_data, fn($r) => $total_sessions > 0 && round(($r['count_come'] / $total_sessions) * 100, 1) >= 80 && round(($r['count_come'] / $total_sessions) * 100, 1) < 85));
     ?>
+
+    <?php if ($total_sessions === 0 && $alt_attendance): ?>
+    <?php
+        $subjSem = (int)($subject_info['semester'] ?? 1);
+        $subjYr  = (int)($subject_info['academic_year'] ?? llw_current_academic_year());
+        $subjTerm = llw_get_term_dates($pdo, $subjYr, $subjSem);
+    ?>
+    <div class="bg-amber-50 border border-amber-200 rounded-2xl px-6 py-4 flex flex-wrap items-center justify-between gap-4 no-print">
+        <div class="flex items-center gap-4">
+            <div class="w-10 h-10 bg-amber-500 rounded-xl flex items-center justify-center text-white text-lg shrink-0"><i class="bi bi-calendar-x-fill"></i></div>
+            <div>
+                <p class="font-bold text-amber-900">ไม่พบการเช็คชื่อในช่วงวันที่ที่เลือก (วิชานี้เป็นวิชาเทอม <?= $subjSem ?>)</p>
+                <p class="text-xs text-amber-700 mt-0.5">พบประวัติเช็คชื่อจริงทั้งหมด <strong><?= (int)$alt_attendance['cnt'] ?> คาบ</strong> ในช่วง <?= date('d/m/Y', strtotime($alt_attendance['min_d'])) ?> ถึง <?= date('d/m/Y', strtotime($alt_attendance['max_d'])) ?></p>
+            </div>
+        </div>
+        <div class="flex flex-wrap gap-2">
+            <a href="?subject_id=<?= urlencode((string)$selected_subject_id) ?>&start_date=<?= urlencode($alt_attendance['min_d']) ?>&end_date=<?= urlencode($alt_attendance['max_d']) ?>"
+               class="bg-amber-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-amber-700 transition shadow-sm">
+                <i class="bi bi-clock-history mr-1"></i> ดูข้อมูลช่วงที่มีการเช็คชื่อจริง
+            </a>
+            <a href="?subject_id=<?= urlencode((string)$selected_subject_id) ?>&start_date=<?= urlencode($subjTerm['start']) ?>&end_date=<?= urlencode($subjTerm['end']) ?>"
+               class="bg-white border border-amber-300 text-amber-800 px-4 py-2 rounded-xl text-xs font-bold hover:bg-amber-100 transition">
+                ปรับเป็นช่วงเทอม <?= $subjSem ?>
+            </a>
+        </div>
+    </div>
+    <?php endif; ?>
 
     <?php if ($ms_count > 0 || $warn_count > 0): ?>
     <div class="grid grid-cols-1 md:grid-cols-2 gap-4 no-print">
