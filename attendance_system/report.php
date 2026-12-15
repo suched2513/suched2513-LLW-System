@@ -244,12 +244,12 @@ require_once '../components/layout_start.php';
     </div>
 
     <div class="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden" id="report-table-wrap">
-        <div class="px-8 py-6 border-b border-slate-50 flex items-center justify-between no-print">
+        <div class="px-8 py-6 border-b border-slate-50 flex flex-wrap items-center justify-between gap-4 no-print">
             <div>
                 <h3 class="font-bold text-slate-800 text-lg"><?= htmlspecialchars($subject_info['subject_name']) ?></h3>
                 <p class="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">ห้อง <?= $subject_info['classroom'] ?> — สรุปยอดสะสม | เรียนไปแล้ว <?= $total_sessions ?> คาบ | เกณฑ์ มส. &lt; 80%</p>
             </div>
-            <div class="flex gap-2">
+            <div class="flex flex-wrap gap-2">
                 <a href="report.php?subject_id=<?= $selected_subject_id ?>&start_date=<?= $start_date ?>&end_date=<?= $end_date ?>&export=csv" class="bg-emerald-50 text-emerald-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-emerald-100 transition border border-emerald-100 flex items-center gap-2">
                     <i class="bi bi-file-earmark-spreadsheet-fill"></i> Export CSV
                 </a>
@@ -259,6 +259,27 @@ require_once '../components/layout_start.php';
                 <button onclick="window.print()" class="bg-slate-700 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-slate-800 transition flex items-center gap-2">
                     <i class="bi bi-printer"></i> พิมพ์ทั้งหมด
                 </button>
+            </div>
+        </div>
+
+        <!-- ตัวกรองเกณฑ์เวลาเรียน (%) -->
+        <div class="px-8 py-4 bg-slate-50/70 border-b border-slate-100 flex flex-wrap items-center justify-between gap-3 no-print">
+            <div class="flex flex-wrap items-center gap-2">
+                <span class="text-xs font-bold text-slate-500 mr-1"><i class="bi bi-funnel-fill text-blue-500 mr-1"></i> กรองเวลาเรียน:</span>
+                <button type="button" onclick="filterByRate(null)" data-rate-btn="all" class="rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white transition">ทั้งหมด</button>
+                <button type="button" onclick="filterByRate(60)" data-rate-btn="60" class="rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition">ต่ำกว่า 60%</button>
+                <button type="button" onclick="filterByRate(70)" data-rate-btn="70" class="rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition">ต่ำกว่า 70%</button>
+                <button type="button" onclick="filterByRate(80)" data-rate-btn="80" class="rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700 transition">ต่ำกว่า 80% (มส.)</button>
+                <button type="button" onclick="filterByRate(85)" data-rate-btn="85" class="rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-200 text-slate-600 hover:bg-amber-50 hover:text-amber-700 transition">ต่ำกว่า 85% (เสี่ยง มส.)</button>
+                <div class="flex items-center gap-1.5 ml-1">
+                    <span class="text-xs text-slate-400">กำหนดเอง &lt;</span>
+                    <input type="number" id="customRateInput" min="1" max="100" step="1" placeholder="%" oninput="filterByCustomRate(this.value)"
+                           class="w-16 bg-white border border-slate-200 rounded-lg px-2 py-1 text-xs font-bold text-center focus:ring-2 focus:ring-blue-400 outline-none">
+                    <span class="text-xs text-slate-400">%</span>
+                </div>
+            </div>
+            <div class="text-xs font-bold text-slate-500">
+                แสดง <span id="visibleRowCount" class="text-blue-600"><?= count($report_data) ?></span> จาก <?= count($report_data) ?> คน
             </div>
         </div>
 
@@ -283,7 +304,7 @@ require_once '../components/layout_start.php';
                         $rc   = $rate >= 80 ? 'emerald' : ($rate >= 60 ? 'amber' : 'rose');
                         $is_ms = $rate < 80 && $total_sessions > 0;
                     ?>
-                    <tr class="hover:bg-slate-50 transition <?= $is_ms ? 'bg-rose-50/40' : '' ?>" data-ms="<?= $is_ms ? '1' : '0' ?>">
+                    <tr class="report-student-row hover:bg-slate-50 transition <?= $is_ms ? 'bg-rose-50/40' : '' ?>" data-ms="<?= $is_ms ? '1' : '0' ?>" data-rate="<?= $rate ?>">
                         <td class="px-8 py-4 font-mono font-bold text-slate-500 uppercase"><?= $row['student_id'] ?></td>
                         <td class="px-8 py-4 font-bold <?= $is_ms ? 'text-rose-700' : 'text-slate-700' ?>"><?= htmlspecialchars($row['name']) ?></td>
                         <td class="px-4 py-4 text-center font-bold text-emerald-600"><?= $row['count_come'] ?></td>
@@ -326,16 +347,61 @@ require_once '../components/layout_start.php';
 </div>
 
 <script>
-function printMasOnly() {
-    // ซ่อนแถวที่ไม่ใช่ มส.
-    const rows = document.querySelectorAll('tr[data-ms="0"]');
-    rows.forEach(r => r.style.display = 'none');
+const totalSessions = <?= (int)$total_sessions ?>;
 
-    // พิมพ์
+function applyRateFilter(threshold) {
+    const rows = document.querySelectorAll('tr.report-student-row');
+    let visible = 0;
+    rows.forEach(r => {
+        const rate = parseFloat(r.dataset.rate || '0');
+        const show = (threshold === null) || (totalSessions > 0 && rate < threshold);
+        r.style.display = show ? '' : 'none';
+        if (show) visible++;
+    });
+    const counter = document.getElementById('visibleRowCount');
+    if (counter) counter.textContent = visible;
+}
+
+function updateFilterButtons(activeKey) {
+    document.querySelectorAll('.rate-filter-btn').forEach(btn => {
+        const isActive = btn.dataset.rateBtn === String(activeKey);
+        btn.className = isActive
+            ? 'rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-blue-600 text-white transition'
+            : 'rate-filter-btn px-3 py-1.5 rounded-lg text-xs font-bold bg-white border border-slate-200 text-slate-600 hover:bg-slate-100 transition';
+    });
+}
+
+function filterByRate(threshold) {
+    const customInput = document.getElementById('customRateInput');
+    if (customInput) customInput.value = '';
+    updateFilterButtons(threshold === null ? 'all' : threshold);
+    applyRateFilter(threshold);
+}
+
+function filterByCustomRate(val) {
+    const num = parseFloat(val);
+    if (!val || isNaN(num)) {
+        updateFilterButtons('all');
+        applyRateFilter(null);
+        return;
+    }
+    updateFilterButtons('custom');
+    applyRateFilter(num);
+}
+
+function printMasOnly() {
+    // ซ่อนแถวที่ไม่ใช่ มส. ชั่วคราวแล้วคืนค่าเดิมหลังพิมพ์
+    const rows = document.querySelectorAll('tr.report-student-row');
+    const prevDisplay = Array.from(rows).map(r => r.style.display);
+    rows.forEach(r => {
+        r.style.display = r.dataset.ms === '1' ? '' : 'none';
+    });
+
     window.print();
 
-    // คืนกลับหลังพิมพ์เสร็จ
-    rows.forEach(r => r.style.display = '');
+    rows.forEach((r, i) => {
+        r.style.display = prevDisplay[i];
+    });
 }
 </script>
 
