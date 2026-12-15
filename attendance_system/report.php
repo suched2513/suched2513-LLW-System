@@ -26,28 +26,18 @@ $start_date = $_GET['start_date'] ?? $_defTerm['start'];
 $end_date = $_GET['end_date'] ?? $_defTerm['end'];
 
 $report_data = []; $subject_info = null; $total_sessions = 0; $alt_attendance = null;
+$is_all_subjects = ($selected_subject_id === 'all');
 
-if ($selected_subject_id) {
-    $subject_info = getSubjectById($selected_subject_id, $pdo);
+/**
+ * ดึงจำนวนคาบและสรุปเวลาเรียนของนักเรียนใน 1 รายวิชา
+ */
+function fetchSubjectAttendanceReport(PDO $pdo, array $subj, string $startDate, string $endDate): array {
+    $sid = $subj['id'];
+    $s2 = $pdo->prepare("SELECT COUNT(DISTINCT CONCAT(date,'_',period)) FROM att_attendance WHERE subject_id=:sid AND date BETWEEN :sd AND :ed");
+    $s2->execute(['sid' => $sid, 'sd' => $startDate, 'ed' => $endDate]);
+    $sessions = (int)$s2->fetchColumn();
 
-    // นับจำนวนคาบเรียนทั้งหมด (unique date+period) ในช่วงเวลาที่เลือก
-    $s2 = $pdo->prepare("SELECT COUNT(DISTINCT CONCAT(date,'_',period)) as sessions FROM att_attendance WHERE subject_id=:sid AND date BETWEEN :sd AND :ed");
-    $s2->execute(['sid'=>$selected_subject_id,'sd'=>$start_date,'ed'=>$end_date]);
-    $total_sessions = (int)$s2->fetchColumn();
-
-    // หากไม่พบการเช็คชื่อในช่วงวันที่ที่เลือก ให้ตรวจสอบว่าวิชานี้มีข้อมูลในช่วงวันที่อื่นหรือไม่
-    if ($total_sessions === 0) {
-        $sAlt = $pdo->prepare("SELECT MIN(date) AS min_d, MAX(date) AS max_d, COUNT(DISTINCT CONCAT(date,'_',period)) AS cnt FROM att_attendance WHERE subject_id=:sid");
-        $sAlt->execute(['sid'=>$selected_subject_id]);
-        $altRow = $sAlt->fetch();
-        if ($altRow && (int)$altRow['cnt'] > 0) {
-            $alt_attendance = $altRow;
-        }
-    }
-
-    // เลือก query ตามประเภทวิชา
-    if (!empty($subject_info['is_elective'])) {
-        // วิชาเลือก: join att_subject_students
+    if (!empty($subj['is_elective'])) {
         $stmt = $pdo->prepare("
             SELECT
                 s.student_id, s.name,
@@ -65,9 +55,8 @@ if ($selected_subject_id) {
             WHERE s.status = 'active'
             GROUP BY s.id ORDER BY s.student_id ASC
         ");
-        $stmt->execute(['subject_id'=>$selected_subject_id,'subject_id2'=>$selected_subject_id,'start_date'=>$start_date,'end_date'=>$end_date]);
+        $stmt->execute(['subject_id' => $sid, 'subject_id2' => $sid, 'start_date' => $startDate, 'end_date' => $endDate]);
     } else {
-        // วิชาบังคับ: ดึงทั้งห้อง (กรองวิชาที่ปนมาออก)
         $stmt = $pdo->prepare("
             SELECT
                 s.student_id, s.name,
@@ -87,21 +76,82 @@ if ($selected_subject_id) {
               AND s.student_id NOT IN (SELECT subject_code FROM att_subjects)
             GROUP BY s.id ORDER BY s.student_id ASC
         ");
-        $stmt->execute(['subject_id'=>$selected_subject_id,'start_date'=>$start_date,'end_date'=>$end_date,'classroom'=>$subject_info['classroom']]);
+        $stmt->execute(['subject_id' => $sid, 'start_date' => $startDate, 'end_date' => $endDate, 'classroom' => $subj['classroom']]);
     }
-    $report_data = $stmt->fetchAll();
+    return ['sessions' => $sessions, 'rows' => $stmt->fetchAll()];
+}
+
+if ($is_all_subjects) {
+    // ระบุเทอมที่สอดคล้องกับช่วงวันที่ (ถ้ามีวิชาเทอมนั้น) เพื่อไม่ให้ดึงเทอมเก่ามาปน
+    $t2 = llw_get_term_dates($pdo, llw_current_academic_year(), 2);
+    $t1 = llw_get_term_dates($pdo, llw_current_academic_year(), 1);
+    $targetSem = ($start_date >= $t2['start']) ? 2 : (($end_date <= $t1['end']) ? 1 : 0);
+
+    $allSubjList = $subjects;
+    if ($targetSem > 0) {
+        $semFiltered = array_values(array_filter($subjects, fn($s) => (int)($s['semester'] ?? 1) === $targetSem));
+        if (!empty($semFiltered)) {
+            $allSubjList = $semFiltered;
+        }
+    }
+
+    // เรียงตามห้องเรียน (ม.1/1 -> ม.6/2) แล้วตามรหัสวิชา
+    usort($allSubjList, function ($a, $b) {
+        $c = strnatcmp((string)($a['classroom'] ?? ''), (string)($b['classroom'] ?? ''));
+        return $c !== 0 ? $c : strcmp((string)($a['subject_code'] ?? ''), (string)($b['subject_code'] ?? ''));
+    });
+
+    foreach ($allSubjList as $subj) {
+        $res = fetchSubjectAttendanceReport($pdo, $subj, $start_date, $end_date);
+        $sess = $res['sessions'];
+        if ($sess > $total_sessions) $total_sessions = $sess;
+        foreach ($res['rows'] as $r) {
+            $r['classroom'] = $subj['classroom'];
+            $r['subject_code'] = $subj['subject_code'];
+            $r['subject_name'] = $subj['subject_name'];
+            $r['subject_sessions'] = $sess;
+            $report_data[] = $r;
+        }
+    }
+} elseif ($selected_subject_id) {
+    $subject_info = getSubjectById($selected_subject_id, $pdo);
+    if ($subject_info) {
+        $res = fetchSubjectAttendanceReport($pdo, $subject_info, $start_date, $end_date);
+        $total_sessions = $res['sessions'];
+        $report_data = $res['rows'];
+
+        // หากไม่พบการเช็คชื่อในช่วงวันที่ที่เลือก ให้ตรวจสอบว่าวิชานี้มีข้อมูลในช่วงวันที่อื่นหรือไม่
+        if ($total_sessions === 0) {
+            $sAlt = $pdo->prepare("SELECT MIN(date) AS min_d, MAX(date) AS max_d, COUNT(DISTINCT CONCAT(date,'_',period)) AS cnt FROM att_attendance WHERE subject_id=:sid");
+            $sAlt->execute(['sid'=>$selected_subject_id]);
+            $altRow = $sAlt->fetch();
+            if ($altRow && (int)$altRow['cnt'] > 0) {
+                $alt_attendance = $altRow;
+            }
+        }
+    }
 }
 
 // Export CSV
-if (isset($_GET['export']) && $_GET['export'] == 'csv' && $selected_subject_id) {
-    $filename = "Summary_" . $subject_info['subject_code'] . "_" . date('Ymd_His') . ".csv";
+if (isset($_GET['export']) && $_GET['export'] == 'csv' && ($is_all_subjects || ($selected_subject_id && $subject_info))) {
+    $codeLabel = $is_all_subjects ? 'AllSubjects' : $subject_info['subject_code'];
+    $filename = "Summary_" . $codeLabel . "_" . date('Ymd_His') . ".csv";
     header('Content-Type: text/csv; charset=UTF-8');
     header('Content-Disposition: attachment; filename="' . $filename . '"');
     echo "\xEF\xBB\xBF";
     $output = fopen('php://output', 'w');
-    fputcsv($output, ['รหัสนักเรียน', 'ชื่อ-สกุล', 'มา', 'ขาด', 'ลา', 'โดด', 'สาย', 'รวม']);
-    foreach ($report_data as $row) {
-        fputcsv($output, [$row['student_id'], $row['name'], $row['count_come'], $row['count_absent'], $row['count_leave'], $row['count_skip'], $row['count_late'], $row['total_attendance']]);
+    if ($is_all_subjects) {
+        fputcsv($output, ['ห้อง', 'รหัสวิชา', 'ชื่อวิชา', 'รหัสนักเรียน', 'ชื่อ-สกุล', 'มา', 'ขาด', 'ลา', 'โดด', 'สาย', 'คาบที่เรียน', '% มาเรียน']);
+        foreach ($report_data as $row) {
+            $sCnt = (int)($row['subject_sessions'] ?? 0);
+            $rt = $sCnt > 0 ? round(($row['count_come'] / $sCnt) * 100, 1) : 0;
+            fputcsv($output, [$row['classroom'], $row['subject_code'], $row['subject_name'], $row['student_id'], $row['name'], $row['count_come'], $row['count_absent'], $row['count_leave'], $row['count_skip'], $row['count_late'], $sCnt, $rt . '%']);
+        }
+    } else {
+        fputcsv($output, ['รหัสนักเรียน', 'ชื่อ-สกุล', 'มา', 'ขาด', 'ลา', 'โดด', 'สาย', 'รวม']);
+        foreach ($report_data as $row) {
+            fputcsv($output, [$row['student_id'], $row['name'], $row['count_come'], $row['count_absent'], $row['count_leave'], $row['count_skip'], $row['count_late'], $row['total_attendance']]);
+        }
     }
     fclose($output); exit();
 }
@@ -148,6 +198,7 @@ require_once '../components/layout_start.php';
                 <label class="block text-xs font-bold text-gray-400 uppercase tracking-wider mb-2">เลือกวิชา</label>
                 <select name="subject_id" class="w-full bg-slate-50 border border-slate-200 rounded-xl px-4 py-2.5 text-sm focus:ring-2 focus:ring-blue-400 outline-none" required>
                     <option value="">-- เลือกวิชา --</option>
+                    <option value="all" <?= $is_all_subjects ? 'selected' : '' ?>>ทั้งหมด (ทุกวิชาที่สอน เรียงตามห้อง)</option>
                     <?php foreach($subjects as $subj): ?>
                         <option value="<?= $subj['id'] ?>" <?= $selected_subject_id == $subj['id'] ? 'selected' : '' ?>>
                             <?= htmlspecialchars('[เทอม ' . ($subj['semester'] ?? 1) . '] ' . $subj['subject_code'] . ' - ' . $subj['subject_name'] . ' (' . $subj['classroom'] . ')') ?>
@@ -172,9 +223,17 @@ require_once '../components/layout_start.php';
         </form>
     </div>
 
-    <?php if ($selected_subject_id && $subject_info):
-        $ms_count   = count(array_filter($report_data, fn($r) => $total_sessions > 0 && round(($r['count_come'] / $total_sessions) * 100, 1) < 80));
-        $warn_count = count(array_filter($report_data, fn($r) => $total_sessions > 0 && round(($r['count_come'] / $total_sessions) * 100, 1) >= 80 && round(($r['count_come'] / $total_sessions) * 100, 1) < 85));
+    <?php if (($is_all_subjects && !empty($report_data)) || ($selected_subject_id && $subject_info)):
+        $ms_count = count(array_filter($report_data, function ($r) use ($is_all_subjects, $total_sessions) {
+            $sess = $is_all_subjects ? (int)($r['subject_sessions'] ?? 0) : $total_sessions;
+            return $sess > 0 && round(($r['count_come'] / $sess) * 100, 1) < 80;
+        }));
+        $warn_count = count(array_filter($report_data, function ($r) use ($is_all_subjects, $total_sessions) {
+            $sess = $is_all_subjects ? (int)($r['subject_sessions'] ?? 0) : $total_sessions;
+            if ($sess <= 0) return false;
+            $rt = round(($r['count_come'] / $sess) * 100, 1);
+            return $rt >= 80 && $rt < 85;
+        }));
     ?>
 
     <?php if ($total_sessions === 0 && $alt_attendance): ?>
@@ -233,9 +292,13 @@ require_once '../components/layout_start.php';
             รายงานสรุปนักเรียนที่ติด มส. (เวลาเรียนไม่ถึง 80%)
         </div>
         <div style="text-align:center;font-size:12px;color:#475569;">
-            วิชา <?= htmlspecialchars($subject_info['subject_code'] . ' ' . $subject_info['subject_name']) ?>
-            &nbsp;|&nbsp; ห้อง <?= htmlspecialchars($subject_info['classroom']) ?>
-            &nbsp;|&nbsp; เรียนไปแล้ว <?= $total_sessions ?> คาบ
+            <?php if ($is_all_subjects): ?>
+                ทุกวิชาที่สอน (เรียงตามห้อง)
+            <?php else: ?>
+                วิชา <?= htmlspecialchars($subject_info['subject_code'] . ' ' . $subject_info['subject_name']) ?>
+                &nbsp;|&nbsp; ห้อง <?= htmlspecialchars($subject_info['classroom']) ?>
+                &nbsp;|&nbsp; เรียนไปแล้ว <?= $total_sessions ?> คาบ
+            <?php endif; ?>
             &nbsp;|&nbsp; ช่วงเวลา <?= date('d/m/Y', strtotime($start_date)) ?> – <?= date('d/m/Y', strtotime($end_date)) ?>
         </div>
         <div style="text-align:center;font-size:11px;color:#dc2626;margin-top:4px;font-weight:700;">
@@ -246,11 +309,16 @@ require_once '../components/layout_start.php';
     <div class="bg-white rounded-3xl shadow-sm border border-slate-100 overflow-hidden" id="report-table-wrap">
         <div class="px-8 py-6 border-b border-slate-50 flex flex-wrap items-center justify-between gap-4 no-print">
             <div>
-                <h3 class="font-bold text-slate-800 text-lg"><?= htmlspecialchars($subject_info['subject_name']) ?></h3>
-                <p class="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">ห้อง <?= $subject_info['classroom'] ?> — สรุปยอดสะสม | เรียนไปแล้ว <?= $total_sessions ?> คาบ | เกณฑ์ มส. &lt; 80%</p>
+                <?php if ($is_all_subjects): ?>
+                    <h3 class="font-bold text-slate-800 text-lg">ทุกวิชาที่สอน (เรียงตามห้อง)</h3>
+                    <p class="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">สรุปยอดสะสมแยกตามห้องและรายวิชา | เกณฑ์ มส. &lt; 80%</p>
+                <?php else: ?>
+                    <h3 class="font-bold text-slate-800 text-lg"><?= htmlspecialchars($subject_info['subject_name']) ?></h3>
+                    <p class="text-xs text-slate-400 font-bold uppercase tracking-widest mt-1">ห้อง <?= $subject_info['classroom'] ?> — สรุปยอดสะสม | เรียนไปแล้ว <?= $total_sessions ?> คาบ | เกณฑ์ มส. &lt; 80%</p>
+                <?php endif; ?>
             </div>
             <div class="flex flex-wrap gap-2">
-                <a href="report.php?subject_id=<?= $selected_subject_id ?>&start_date=<?= $start_date ?>&end_date=<?= $end_date ?>&export=csv" class="bg-emerald-50 text-emerald-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-emerald-100 transition border border-emerald-100 flex items-center gap-2">
+                <a href="report.php?subject_id=<?= urlencode((string)$selected_subject_id) ?>&start_date=<?= urlencode($start_date) ?>&end_date=<?= urlencode($end_date) ?>&export=csv" class="bg-emerald-50 text-emerald-600 px-4 py-2 rounded-xl text-xs font-bold hover:bg-emerald-100 transition border border-emerald-100 flex items-center gap-2">
                     <i class="bi bi-file-earmark-spreadsheet-fill"></i> Export CSV
                 </a>
                 <button onclick="printMasOnly()" class="bg-rose-600 text-white px-4 py-2 rounded-xl text-xs font-bold hover:bg-rose-700 transition flex items-center gap-2 shadow-md shadow-rose-100">
@@ -287,6 +355,9 @@ require_once '../components/layout_start.php';
             <table class="min-w-full divide-y divide-slate-50 text-xs text-left">
                 <thead class="bg-slate-50/50 text-xs font-black text-slate-400 uppercase tracking-widest">
                     <tr>
+                        <?php if ($is_all_subjects): ?>
+                        <th class="px-6 py-4">ห้อง / วิชา</th>
+                        <?php endif; ?>
                         <th class="px-8 py-4">รหัสนักเรียน</th>
                         <th class="px-8 py-4">ชื่อ-สกุล</th>
                         <th class="px-4 py-4 text-center text-emerald-600">มา</th>
@@ -300,11 +371,18 @@ require_once '../components/layout_start.php';
                 </thead>
                 <tbody class="divide-y divide-slate-50">
                     <?php foreach($report_data as $row):
-                        $rate = $total_sessions > 0 ? round(($row['count_come'] / $total_sessions) * 100, 1) : 0;
+                        $row_sessions = $is_all_subjects ? (int)($row['subject_sessions'] ?? 0) : $total_sessions;
+                        $rate = $row_sessions > 0 ? round(($row['count_come'] / $row_sessions) * 100, 1) : 0;
                         $rc   = $rate >= 80 ? 'emerald' : ($rate >= 60 ? 'amber' : 'rose');
-                        $is_ms = $rate < 80 && $total_sessions > 0;
+                        $is_ms = $rate < 80 && $row_sessions > 0;
                     ?>
-                    <tr class="report-student-row hover:bg-slate-50 transition <?= $is_ms ? 'bg-rose-50/40' : '' ?>" data-ms="<?= $is_ms ? '1' : '0' ?>" data-rate="<?= $rate ?>">
+                    <tr class="report-student-row hover:bg-slate-50 transition <?= $is_ms ? 'bg-rose-50/40' : '' ?>" data-ms="<?= $is_ms ? '1' : '0' ?>" data-rate="<?= $rate ?>" data-sessions="<?= $row_sessions ?>">
+                        <?php if ($is_all_subjects): ?>
+                        <td class="px-6 py-4 whitespace-nowrap">
+                            <span class="inline-block px-2 py-0.5 rounded-lg bg-blue-50 text-blue-700 font-bold text-xs"><?= htmlspecialchars($row['classroom']) ?></span>
+                            <div class="text-[11px] text-slate-400 mt-0.5"><?= htmlspecialchars($row['subject_code'] . ' (' . $row_sessions . ' คาบ)') ?></div>
+                        </td>
+                        <?php endif; ?>
                         <td class="px-8 py-4 font-mono font-bold text-slate-500 uppercase"><?= $row['student_id'] ?></td>
                         <td class="px-8 py-4 font-bold <?= $is_ms ? 'text-rose-700' : 'text-slate-700' ?>"><?= htmlspecialchars($row['name']) ?></td>
                         <td class="px-4 py-4 text-center font-bold text-emerald-600"><?= $row['count_come'] ?></td>
@@ -325,11 +403,11 @@ require_once '../components/layout_start.php';
                                 <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-rose-600 text-white text-xs font-black shadow-sm">
                                     <i class="bi bi-x-circle-fill"></i> มส.
                                 </span>
-                            <?php elseif ($total_sessions > 0 && $rate < 85): ?>
+                            <?php elseif ($row_sessions > 0 && $rate < 85): ?>
                                 <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-100 text-amber-800 text-xs font-black border border-amber-200">
                                     <i class="bi bi-exclamation-circle-fill"></i> เสี่ยง มส.
                                 </span>
-                            <?php elseif ($total_sessions > 0): ?>
+                            <?php elseif ($row_sessions > 0): ?>
                                 <span class="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-emerald-50 text-emerald-600 text-xs font-black border border-emerald-100">
                                     <i class="bi bi-check-circle-fill"></i> ผ่าน
                                 </span>
@@ -354,7 +432,8 @@ function applyRateFilter(threshold) {
     let visible = 0;
     rows.forEach(r => {
         const rate = parseFloat(r.dataset.rate || '0');
-        const show = (threshold === null) || (totalSessions > 0 && rate < threshold);
+        const sess = parseInt(r.dataset.sessions || '0', 10);
+        const show = (threshold === null) || (sess > 0 && rate < threshold);
         r.style.display = show ? '' : 'none';
         if (show) visible++;
     });
