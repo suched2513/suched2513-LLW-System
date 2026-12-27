@@ -42,10 +42,14 @@ $already_passed = $pdo->prepare("SELECT id FROM lms_student_post_exam WHERE stud
 $already_passed->execute([$uid,$unit_id]);
 if ($already_passed->fetch()) { header('Location: '.$back_url); exit(); }
 
-// Must have done this unit's pre-exam (passed=1 since pre always passes now)
-$pre_done = $pdo->prepare("SELECT id FROM lms_student_pre_exam WHERE student_uid=? AND unit_id=? AND passed=1 LIMIT 1");
-$pre_done->execute([$uid,$unit_id]);
-if (!$pre_done->fetch()) { header('Location: '.$back_url); exit(); }
+// Must have done this unit's pre-exam first (if the unit has pre-exam questions)
+$pre_q_cnt_st = $pdo->prepare("SELECT COUNT(*) FROM lms_pre_questions WHERE unit_id=?");
+$pre_q_cnt_st->execute([$unit_id]);
+if ((int)$pre_q_cnt_st->fetchColumn() > 0) {
+    $pre_done = $pdo->prepare("SELECT id FROM lms_student_pre_exam WHERE student_uid=? AND unit_id=? AND passed=1 LIMIT 1");
+    $pre_done->execute([$uid,$unit_id]);
+    if (!$pre_done->fetch()) { header('Location: '.$back_url); exit(); }
+}
 
 // Block if outside time window (skip block if student already passed — let redirect above handle it)
 if ($window_set && !$in_window) {

@@ -283,11 +283,9 @@ foreach ($units as $u) {
     $uex = $unit_exam[$un] ?? [];
     if (!empty($unit_pre_needed[$un])) { $exam_ready_count++; continue; }
     if (($uex['post_total'] ?? 0) > 0 && empty($uex['post_result'])) {
-        $prg        = $unit_ex_progress[$un] ?? ['regular_total'=>0,'regular_done'=>0];
-        $ex_ready   = $prg['regular_total'] === 0 || $prg['regular_done'] >= $prg['regular_total'];
         $post_locked= !($uex['in_window'] ?? true);
         $post_maxed = ($uex['post_att_count'] ?? 0) >= ($uex['max_att'] ?? 3);
-        if ($ex_ready && !$post_locked && !$post_maxed) $exam_ready_count++;
+        if (!$post_locked && !$post_maxed) $exam_ready_count++;
     }
 }
 foreach ($mf_exam as $mfx) {
@@ -818,14 +816,9 @@ body { font-family: 'Prompt', sans-serif; }
         $post_result   = $uex['post_result'] ?? null;
         $post_locked   = !($uex['in_window'] ?? true);
         $post_maxed    = !$post_result && ($uex['post_att_count'] ?? 0) >= ($uex['max_att'] ?? 3);
-        $ex_ready      = $prg['regular_total'] === 0 || $prg['regular_done'] >= $prg['regular_total'];
       ?>
       <div class="p-4 border-t border-slate-100">
-        <?php if (!$ex_ready): ?>
-        <div class="bg-slate-50 rounded-xl px-4 py-3 text-center text-xs text-slate-400">
-          <i class="bi bi-list-check mr-1"></i>ทำใบงานของหน่วยนี้ให้ครบก่อนถึงจะสอบหลังเรียนได้
-        </div>
-        <?php elseif ($post_result): ?>
+        <?php if ($post_result): ?>
         <div class="bg-emerald-50 rounded-xl px-4 py-3 flex items-center justify-between">
           <span class="text-xs text-emerald-700 font-bold"><i class="bi bi-check-circle-fill mr-1"></i>ผ่านแบบทดสอบหลังเรียนแล้ว</span>
           <?php if (empty($post_result['auto'])): ?><span class="text-sm font-black text-emerald-700"><?=$post_result['score']?>/<?=$post_result['total']?></span><?php endif; ?>
@@ -954,8 +947,6 @@ body { font-family: 'Prompt', sans-serif; }
 
       <?php if (($uex['post_total'] ?? 0) > 0):
         $post_r      = $uex['post_result'] ?? null;
-        $prg         = $unit_ex_progress[$un] ?? ['regular_total'=>0,'regular_done'=>0];
-        $ex_ready    = $prg['regular_total'] === 0 || $prg['regular_done'] >= $prg['regular_total'];
         $post_locked = !($uex['in_window'] ?? true);
         $post_maxed  = !$post_r && ($uex['post_att_count'] ?? 0) >= ($uex['max_att'] ?? 3);
       ?>
@@ -970,8 +961,6 @@ body { font-family: 'Prompt', sans-serif; }
             <p class="text-[10px] text-emerald-600 font-bold">ผ่านแล้ว · <?=$post_r['score']?>/<?=$post_r['total']?></p>
             <?php elseif ($post_r): ?>
             <p class="text-[10px] text-emerald-600 font-bold">ผ่านแล้ว</p>
-            <?php elseif (!$ex_ready): ?>
-            <p class="text-[10px] text-slate-400">ทำใบงานให้ครบก่อน</p>
             <?php elseif ($post_locked): ?>
             <p class="text-[10px] text-slate-400">ยังไม่ถึงเวลาสอบ/หมดเวลาแล้ว</p>
             <?php elseif ($post_maxed): ?>
@@ -981,7 +970,7 @@ body { font-family: 'Prompt', sans-serif; }
             <?php endif; ?>
           </div>
         </div>
-        <?php if (!$needs_pre && !$post_r && $ex_ready && !$post_locked && !$post_maxed): ?>
+        <?php if (!$needs_pre && !$post_r && !$post_locked && !$post_maxed): ?>
         <a href="/student/lms_post_exam.php?unit_id=<?=$un?>"
            class="px-3 py-1.5 bg-rose-500 text-white text-xs font-bold rounded-lg shadow-sm flex-shrink-0 active:scale-95 transition-transform">ทำแบบทดสอบ</a>
         <?php elseif ($post_r): ?>
