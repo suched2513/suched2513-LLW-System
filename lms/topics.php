@@ -169,6 +169,10 @@ require_once __DIR__ . '/../components/layout_start.php';
               class="px-3 py-1.5 bg-violet-600 text-white text-xs font-bold rounded-lg hover:bg-violet-700 transition-all">
               <i class="fas fa-layer-group mr-1"></i>เนื้อหา
             </a>
+            <a href="sub_quizzes.php?subject_id=<?=(int)$unit['subject_id']?>&topic_id=<?=$t['id']?>" title="สร้าง/จัดการแบบทดสอบย่อยของเรื่องนี้"
+              class="px-3 py-1.5 bg-teal-50 text-teal-700 text-xs font-bold rounded-lg hover:bg-teal-100 transition-all">
+              <i class="fas fa-tasks mr-1"></i>แบบทดสอบย่อย
+            </a>
             <button onclick="loadPreview(<?=$t['id']?>, '<?=addslashes(htmlspecialchars($t['topic_name'],ENT_QUOTES,'UTF-8'))?>')"
               class="px-3 py-1.5 bg-violet-100 text-violet-700 text-xs font-bold rounded-lg hover:bg-violet-200 transition-all" title="ดูตัวอย่าง">
               <i class="fas fa-eye"></i>

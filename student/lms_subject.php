@@ -292,6 +292,60 @@ foreach ($mf_exam as $mfx) {
     if ($mfx['total'] > 0 && !$mfx['result'] && $mfx['in_window']) $exam_ready_count++;
 }
 
+// ── Sub-quizzes (แบบทดสอบย่อยรายเรื่อง / อิสระ) ──
+$sub_quizzes = [];
+$topic_sub_quizzes = [];
+if (lms_has_sub_quiz_tables($pdo)) {
+    $sqStmt = $pdo->prepare("
+        SELECT q.*, t.topic_name, u.unit_name,
+               (SELECT COUNT(*) FROM lms_sub_quiz_questions qq WHERE qq.quiz_id = q.id) AS q_count
+        FROM lms_sub_quizzes q
+        LEFT JOIN lms_topics t ON t.id = q.topic_id
+        LEFT JOIN lms_units u ON u.id = q.unit_id
+        WHERE q.subject_id=? AND q.status='published' AND q.deleted_at IS NULL
+        ORDER BY q.order_no, q.id
+    ");
+    $sqStmt->execute([$subject_id]);
+    $raw_sq = $sqStmt->fetchAll();
+    if (!empty($raw_sq)) {
+        $qids = array_column($raw_sq, 'id');
+        $qph  = implode(',', array_fill(0, count($qids), '?'));
+        $attStmt = $pdo->prepare("SELECT quiz_id, score, total, passed, attempt_no FROM lms_student_sub_quizzes WHERE student_uid=? AND quiz_id IN ($qph) ORDER BY attempt_no");
+        $attStmt->execute(array_merge([$uid], $qids));
+        $sq_atts = [];
+        foreach ($attStmt->fetchAll() as $a) {
+            $sq_atts[$a['quiz_id']][] = $a;
+        }
+        foreach ($raw_sq as $sq) {
+            if ((int)$sq['q_count'] <= 0) continue;
+            $qid = (int)$sq['id'];
+            $atts = $sq_atts[$qid] ?? [];
+            $best = null;
+            foreach ($atts as $a) {
+                if ($best === null || (int)$a['score'] > (int)$best['score']) $best = $a;
+            }
+            $open_ts  = !empty($sq['open_at'])  ? strtotime($sq['open_at'])  : null;
+            $close_ts = !empty($sq['close_at']) ? strtotime($sq['close_at']) : null;
+            $in_win   = (!$open_ts || $now_ts >= $open_ts) && (!$close_ts || $now_ts <= $close_ts);
+            $max_att  = (int)$sq['max_attempts'];
+            $att_cnt  = count($atts);
+            $maxed    = ($max_att > 0 && $att_cnt >= $max_att);
+            $passed   = ($best && (int)$best['passed'] === 1);
+            $sq['att_count'] = $att_cnt;
+            $sq['best']      = $best;
+            $sq['passed']    = $passed;
+            $sq['in_window'] = $in_win;
+            $sq['maxed']     = $maxed;
+            $sq['can_take']  = $in_win && !$maxed;
+            $sub_quizzes[] = $sq;
+            if (!empty($sq['topic_id'])) {
+                $topic_sub_quizzes[(int)$sq['topic_id']][] = $sq;
+            }
+            if ($sq['can_take'] && !$passed) $exam_ready_count++;
+        }
+    }
+}
+
 $total_ex  = count($all_exercises);
 $total_sub = count(array_filter($all_exercises, fn($e) => isset($submissions[$e['id']])));
 
@@ -805,6 +859,30 @@ body { font-family: 'Prompt', sans-serif; }
         <!-- Topic content (inline) -->
         <div id="topic-<?=$topic['id']?>" class="topic-body px-4 pb-4 pt-3 bg-slate-50/50 border-t border-slate-100">
           <?=lms_render_topic_blocks($topic['blocks'])?>
+          <?php if (!empty($topic_sub_quizzes[(int)$topic['id']])): ?>
+          <div class="mt-3 pt-3 border-t border-slate-200/70 space-y-2">
+            <?php foreach ($topic_sub_quizzes[(int)$topic['id']] as $tsq): ?>
+            <div class="bg-teal-50/80 border border-teal-200 rounded-xl px-3.5 py-2.5 flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-black text-teal-800 truncate"><i class="bi bi-ui-checks mr-1"></i><?=htmlspecialchars($tsq['title'], ENT_QUOTES, 'UTF-8')?></p>
+                <p class="text-[10px] text-teal-600">
+                  <?=(int)$tsq['q_count']?> ข้อ
+                  <?php if ($tsq['best']): ?> · คะแนนสูงสุด <?=(int)$tsq['best']['score']?>/<?=(int)$tsq['best']['total']?> <?=$tsq['passed'] ? '✓ ผ่าน' : ''?><?php endif; ?>
+                </p>
+              </div>
+              <?php if ($tsq['can_take']): ?>
+              <a href="/student/lms_sub_quiz.php?quiz_id=<?=(int)$tsq['id']?>" class="px-3 py-1.5 bg-teal-600 text-white text-xs font-bold rounded-lg shadow-sm flex-shrink-0 active:scale-95 transition-transform">
+                <?=$tsq['best'] ? 'ทำใหม่' : 'ทำแบบทดสอบ'?>
+              </a>
+              <?php elseif ($tsq['passed']): ?>
+              <i class="bi bi-check-circle-fill text-emerald-500 flex-shrink-0"></i>
+              <?php else: ?>
+              <span class="text-[10px] text-slate-400 font-bold flex-shrink-0"><?=!$tsq['in_window'] ? 'ปิดสอบ' : 'ครบครั้ง'?></span>
+              <?php endif; ?>
+            </div>
+            <?php endforeach; ?>
+          </div>
+          <?php endif; ?>
         </div>
       </div>
       <?php endforeach; ?>
@@ -890,7 +968,41 @@ body { font-family: 'Prompt', sans-serif; }
   </div>
   <?php endforeach; ?>
 
-  <?php if (empty($units)): ?>
+  <?php if (!empty($sub_quizzes)): ?>
+  <div class="bg-white rounded-2xl border border-teal-100 shadow-sm overflow-hidden">
+    <div class="px-4 py-3 border-b border-teal-50 bg-teal-50/60 flex items-center justify-between">
+      <p class="font-black text-teal-800 text-xs"><i class="bi bi-ui-checks mr-1.5"></i>แบบทดสอบย่อยรายเรื่อง (<?=count($sub_quizzes)?> ชุด)</p>
+    </div>
+    <div class="divide-y divide-slate-50">
+      <?php foreach ($sub_quizzes as $sq): ?>
+      <div class="px-4 py-3 flex items-center justify-between gap-3">
+        <div class="min-w-0">
+          <p class="text-xs font-bold text-slate-800 truncate"><?=htmlspecialchars($sq['title'], ENT_QUOTES, 'UTF-8')?></p>
+          <p class="text-[10px] text-slate-400 mt-0.5">
+            <?=(int)$sq['q_count']?> ข้อ
+            <?php if (!empty($sq['topic_name'])): ?> · เรื่อง: <?=htmlspecialchars($sq['topic_name'], ENT_QUOTES, 'UTF-8')?><?php endif; ?>
+            <?php if ($sq['best']): ?>
+              · <span class="<?=$sq['passed'] ? 'text-emerald-600 font-bold' : 'text-amber-600 font-bold'?>">สูงสุด <?=(int)$sq['best']['score']?>/<?=(int)$sq['best']['total']?></span>
+            <?php endif; ?>
+            <?php if (!$sq['in_window']): ?> · ปิดสอบอยู่<?php elseif ($sq['maxed']): ?> · ครบจำนวนครั้งแล้ว<?php endif; ?>
+          </p>
+        </div>
+        <?php if ($sq['can_take']): ?>
+        <a href="/student/lms_sub_quiz.php?quiz_id=<?=(int)$sq['id']?>" class="px-3 py-1.5 bg-teal-600 text-white text-xs font-bold rounded-lg shadow-sm flex-shrink-0 active:scale-95 transition-transform">
+          <?=$sq['best'] ? 'ทำใหม่' : 'ทำแบบทดสอบ'?>
+        </a>
+        <?php elseif ($sq['passed']): ?>
+        <i class="bi bi-check-circle-fill text-emerald-500 flex-shrink-0"></i>
+        <?php else: ?>
+        <i class="bi bi-lock-fill text-slate-300 flex-shrink-0"></i>
+        <?php endif; ?>
+      </div>
+      <?php endforeach; ?>
+    </div>
+  </div>
+  <?php endif; ?>
+
+  <?php if (empty($units) && empty($sub_quizzes)): ?>
   <div class="bg-white rounded-2xl border border-slate-100 p-12 text-center shadow-sm">
     <i class="bi bi-pencil-square text-slate-200 text-5xl mb-3 block"></i>
     <p class="text-slate-400 font-bold text-sm">ยังไม่มีแบบทดสอบ</p>

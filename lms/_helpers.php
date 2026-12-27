@@ -50,6 +50,32 @@ function lms_get_owned_exercise(PDO $pdo, int $exercise_id, bool $is_admin, int 
     return $row ?: null;
 }
 
+function lms_has_sub_quiz_tables(PDO $pdo): bool {
+    static $exists = null;
+    if ($exists !== null) return $exists;
+    try {
+        $exists = (bool)$pdo->query("SHOW TABLES LIKE 'lms_sub_quizzes'")->fetchColumn();
+    } catch (Throwable $e) {
+        $exists = false;
+    }
+    return $exists;
+}
+
+function lms_get_owned_sub_quiz(PDO $pdo, int $quiz_id, bool $is_admin, int $teacher_id): ?array {
+    if (!$quiz_id || !lms_has_sub_quiz_tables($pdo)) return null;
+    $sql = "SELECT q.*, s.subject_name, u.unit_name, t.topic_name
+            FROM lms_sub_quizzes q
+            JOIN lms_subjects s ON s.id = q.subject_id
+            LEFT JOIN lms_units u ON u.id = q.unit_id
+            LEFT JOIN lms_topics t ON t.id = q.topic_id
+            WHERE q.id=? AND q.deleted_at IS NULL";
+    if (!$is_admin) $sql .= " AND s.teacher_id=?";
+    $st = $pdo->prepare($sql);
+    $is_admin ? $st->execute([$quiz_id]) : $st->execute([$quiz_id, $teacher_id]);
+    $row = $st->fetch();
+    return $row ?: null;
+}
+
 function lms_owned_subject_ids(PDO $pdo, bool $is_admin, int $teacher_id): array {
     if ($is_admin) {
         return $pdo->query("SELECT id FROM lms_subjects")->fetchAll(PDO::FETCH_COLUMN);

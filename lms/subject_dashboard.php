@@ -65,6 +65,13 @@ $stmt = $pdo->prepare("SELECT COUNT(*) FROM lms_final_questions WHERE subject_id
 $stmt = $pdo->prepare("SELECT COUNT(DISTINCT student_uid) FROM lms_student_midterm_exam WHERE subject_id=? AND passed=1"); $stmt->execute([$subject_id]); $midterm_passed = (int)$stmt->fetchColumn();
 $stmt = $pdo->prepare("SELECT COUNT(DISTINCT student_uid) FROM lms_student_final_exam WHERE subject_id=? AND passed=1");   $stmt->execute([$subject_id]); $final_passed   = (int)$stmt->fetchColumn();
 
+$sub_quiz_count = 0;
+if (lms_has_sub_quiz_tables($pdo)) {
+    $sqc = $pdo->prepare("SELECT COUNT(*) FROM lms_sub_quizzes WHERE subject_id=? AND deleted_at IS NULL");
+    $sqc->execute([$subject_id]);
+    $sub_quiz_count = (int)$sqc->fetchColumn();
+}
+
 $enrolled_students = 0;
 if (!empty($classrooms)) {
     $pl = implode(',', array_fill(0, count($classrooms), '?'));
@@ -606,6 +613,23 @@ require_once __DIR__ . '/../components/layout_start.php';
 <!-- TAB: ข้อสอบ -->
 <!-- ════════════════════════════════════════════════════════════ -->
 <?php elseif ($tab === 'exam'): ?>
+<!-- Sub-quizzes (แบบทดสอบย่อยรายเรื่อง / อิสระ) -->
+<div class="mb-5 bg-gradient-to-r from-teal-50 to-emerald-50 rounded-2xl border border-teal-200 p-4 flex flex-wrap items-center justify-between gap-3">
+  <div class="flex items-center gap-3">
+    <div class="w-10 h-10 rounded-xl bg-teal-600 text-white flex items-center justify-center shadow-md shadow-teal-200 flex-shrink-0">
+      <i class="fas fa-tasks"></i>
+    </div>
+    <div>
+      <p class="font-black text-slate-800 text-sm">แบบทดสอบย่อยรายเรื่อง <span class="ml-1 px-2 py-0.5 bg-teal-600 text-white text-[10px] rounded-full"><?=$sub_quiz_count?> ชุด</span></p>
+      <p class="text-xs text-slate-500">สร้างชุดแบบทดสอบย่อยได้ไม่จำกัด ผูกกับเรื่องย่อย หน่วย หรือเป็นชุดเก็บคะแนนอิสระ</p>
+    </div>
+  </div>
+  <a href="<?=$base_path?>/lms/sub_quizzes.php?subject_id=<?=$subject_id?>"
+     class="px-4 py-2 bg-teal-600 text-white text-xs font-bold rounded-xl shadow-md shadow-teal-200 hover:bg-teal-700 transition-all flex-shrink-0">
+    <i class="fas fa-plus-circle mr-1"></i>จัดการแบบทดสอบย่อย
+  </a>
+</div>
+
 <?php if (empty($units)): ?>
 <div class="bg-white rounded-2xl border border-slate-100 p-16 text-center text-slate-300 shadow-sm">
   <i class="fas fa-clipboard-list text-5xl mb-3 block opacity-30"></i>
