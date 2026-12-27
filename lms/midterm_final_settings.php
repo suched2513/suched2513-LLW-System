@@ -76,7 +76,7 @@ require_once __DIR__ . '/../components/layout_start.php';
 });</script>
 <?php endif; ?>
 
-<div class="flex items-center gap-3 mb-6">
+<div class="flex items-center gap-3 mb-4">
   <div class="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg bg-gradient-to-br from-slate-500 to-slate-700">
     <i class="fas fa-cog text-white"></i>
   </div>
@@ -86,6 +86,8 @@ require_once __DIR__ . '/../components/layout_start.php';
     <p class="text-xs text-slate-400"><?=htmlspecialchars($subject['subject_name'],ENT_QUOTES,'UTF-8')?></p>
   </div>
 </div>
+
+<?=lms_render_subject_exam_tabs($subject_id, 'settings', $midterm_total, $final_total, $base_path)?>
 
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
   <div class="bg-white rounded-2xl shadow-xl shadow-slate-100/50 border border-slate-100 p-6">

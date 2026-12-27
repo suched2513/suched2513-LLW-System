@@ -547,7 +547,254 @@ function confirmDel(url){
   Swal.fire({icon:'warning',title:'ลบข้อสอบนี้?',showCancelButton:true,confirmButtonColor:'#ef4444',cancelButtonText:'ยกเลิก',confirmButtonText:'ลบ'})
     .then(r=>{if(r.isConfirmed)location.href=url;});
 }
+
+function toggleSelectAll(master){
+  document.querySelectorAll('.q-chk').forEach(cb=>{ cb.checked = master.checked; });
+  updateBulkBar();
+}
+
+function updateBulkBar(){
+  const all = document.querySelectorAll('.q-chk');
+  const checked = document.querySelectorAll('.q-chk:checked');
+  const bar = document.getElementById('bulkBar');
+  const cnt = document.getElementById('bulkCount');
+  const master = document.getElementById('chkAll');
+  if (cnt) cnt.textContent = checked.length;
+  if (bar) {
+    if (checked.length > 0) { bar.classList.remove('hidden'); bar.classList.add('flex'); }
+    else { bar.classList.add('hidden'); bar.classList.remove('flex'); }
+  }
+  if (master) master.checked = all.length > 0 && checked.length === all.length;
+}
+
+function submitBulkDelete(){
+  const checked = document.querySelectorAll('.q-chk:checked');
+  if (!checked.length) return;
+  Swal.fire({
+    icon:'warning',
+    title:'ลบข้อสอบที่เลือก ' + checked.length + ' ข้อ?',
+    text:'การลบจะไม่สามารถกู้คืนได้',
+    showCancelButton:true,
+    confirmButtonColor:'#ef4444',
+    cancelButtonText:'ยกเลิก',
+    confirmButtonText:'ยืนยันลบ ' + checked.length + ' ข้อ'
+  }).then(r=>{
+    if (r.isConfirmed) document.getElementById('bulkDeleteForm').submit();
+  });
+}
+
+function confirmCopyExam(formId, title, text){
+  Swal.fire({
+    icon:'question',
+    title:title,
+    text:text,
+    showCancelButton:true,
+    confirmButtonColor:'#7C3AED',
+    cancelButtonText:'ยกเลิก',
+    confirmButtonText:'คัดลอกเลย'
+  }).then(r=>{
+    if (r.isConfirmed) document.getElementById(formId).submit();
+  });
+}
+
+let _previewQuestions = [];
+let _previewImgBase = '';
+function openPreviewModal(questions, title, imgBase){
+  _previewQuestions = questions || [];
+  _previewImgBase = imgBase || '';
+  const t = document.getElementById('previewModalTitle');
+  if (t) t.textContent = title || 'ตัวอย่างข้อสอบแบบนักเรียน';
+  const showKey = document.getElementById('previewShowKey');
+  if (showKey) showKey.checked = true;
+  renderPreviewContent();
+  openModal('previewModal');
+}
+
+function renderPreviewContent(){
+  const body = document.getElementById('previewModalBody');
+  const showKey = document.getElementById('previewShowKey')?.checked ?? true;
+  if (!body) return;
+  if (!_previewQuestions.length) {
+    body.innerHTML = '<div class="py-12 text-center text-slate-400 text-sm">ยังไม่มีข้อสอบในชุดนี้</div>';
+    return;
+  }
+  const esc = s => String(s||'').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  let html = '';
+  _previewQuestions.forEach((q, idx) => {
+    const qtype = q.question_type || 'choice';
+    html += `<div class="bg-slate-50 border border-slate-200 rounded-2xl p-4 space-y-3">`;
+    html += `<div class="flex items-start justify-between gap-2">
+      <div class="font-bold text-slate-800 text-sm"><span class="inline-flex items-center justify-center w-6 h-6 rounded-full bg-violet-600 text-white text-xs mr-2">${idx+1}</span>${esc(q.question_text).replace(/\n/g,'<br>')}</div>
+    </div>`;
+    if (q.question_img) {
+      html += `<div><img src="${esc(_previewImgBase + q.question_img)}" alt="ภาพประกอบคำถาม" class="max-h-56 rounded-xl border border-slate-200 bg-white"></div>`;
+    }
+    if (qtype === 'choice' || qtype === 'multi_choice') {
+      let multi = [];
+      try { multi = q.correct_json ? JSON.parse(q.correct_json) : []; } catch(e){}
+      html += `<div class="space-y-1.5">`;
+      for (let n=1; n<=5; n++) {
+        const val = q['choice'+n];
+        if (n===5 && !val) continue;
+        const isAns = qtype === 'choice' ? (Number(q.correct_answer) === n) : multi.includes(n);
+        const cls = (showKey && isAns) ? 'bg-emerald-50 border-emerald-400 text-emerald-800 font-bold' : 'bg-white border-slate-200 text-slate-700';
+        const inputType = qtype === 'choice' ? 'radio' : 'checkbox';
+        html += `<label class="flex items-center gap-2.5 px-3 py-2 rounded-xl border text-xs ${cls}">
+          <input type="${inputType}" disabled ${showKey && isAns ? 'checked' : ''} class="accent-emerald-600">
+          <span>${esc(val)}</span>
+          ${showKey && isAns ? '<span class="ml-auto px-2 py-0.5 bg-emerald-600 text-white rounded-full text-[10px]">เฉลย</span>' : ''}
+        </label>`;
+      }
+      html += `</div>`;
+    } else if (qtype === 'true_false') {
+      const ans = Number(q.correct_answer);
+      html += `<div class="flex gap-3">`;
+      [[1,'ถูก'],[2,'ผิด']].forEach(([v,lbl])=>{
+        const isAns = ans === v;
+        const cls = (showKey && isAns) ? 'bg-emerald-50 border-emerald-400 text-emerald-800 font-bold' : 'bg-white border-slate-200 text-slate-700';
+        html += `<div class="flex-1 px-4 py-2.5 rounded-xl border text-center text-xs ${cls}">${lbl}${showKey && isAns ? ' ✓' : ''}</div>`;
+      });
+      html += `</div>`;
+    } else if (qtype === 'fill_blank') {
+      let acc = [];
+      try { acc = q.correct_json ? JSON.parse(q.correct_json) : []; } catch(e){}
+      html += `<input type="text" disabled placeholder="นักเรียนพิมพ์คำตอบที่นี่..." class="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs">`;
+      if (showKey && acc.length) {
+        html += `<div class="text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-xl px-3 py-1.5"><strong>คำตอบที่ยอมรับ:</strong> ${acc.map(esc).join(' / ')}</div>`;
+      }
+    } else if (qtype === 'matching') {
+      let opt = {left:[],right:[]};
+      try { opt = q.options_json ? JSON.parse(q.options_json) : opt; } catch(e){}
+      html += `<div class="space-y-1.5">`;
+      (opt.left||[]).forEach((l, i)=>{
+        html += `<div class="flex items-center gap-2 text-xs bg-white border border-slate-200 rounded-xl px-3 py-2">
+          <span class="font-bold text-slate-700 flex-1">${i+1}. ${esc(l)}</span>
+          <span class="text-slate-400">↔</span>
+          <span class="flex-1 ${showKey ? 'text-emerald-700 font-bold' : 'text-slate-400'}">${showKey ? esc((opt.right||[])[i]||'') : '[เลือกคู่จับ]'}</span>
+        </div>`;
+      });
+      html += `</div>`;
+    } else if (qtype === 'ordering') {
+      let items = [];
+      try { items = q.options_json ? JSON.parse(q.options_json) : []; } catch(e){}
+      html += `<div class="space-y-1.5">`;
+      items.forEach((it, i)=>{
+        html += `<div class="flex items-center gap-2 text-xs bg-white border border-slate-200 rounded-xl px-3 py-2">
+          <span class="w-5 h-5 rounded bg-slate-100 text-slate-600 font-bold flex items-center justify-center">${showKey ? (i+1) : '?'}</span>
+          <span class="text-slate-700">${esc(it)}</span>
+        </div>`;
+      });
+      html += `</div>`;
+    } else if (qtype === 'upload') {
+      html += `<div class="border-2 border-dashed border-slate-300 rounded-xl p-4 text-center text-xs text-slate-400 bg-white"><i class="fas fa-cloud-upload-alt mr-1"></i>ช่องให้นักเรียนอัปโหลดไฟล์คำตอบ (รูปภาพ/PDF)</div>`;
+    } else {
+      html += `<textarea rows="2" disabled placeholder="ช่องให้นักเรียนพิมพ์คำตอบอัตนัย..." class="w-full bg-white border border-slate-200 rounded-xl px-3 py-2 text-xs resize-none"></textarea>`;
+    }
+    html += `</div>`;
+  });
+  body.innerHTML = html;
+}
 JS;
+}
+
+function lms_save_question_image(array $file, string $prefix = 'q_'): ?string {
+    if (empty($file['name']) || ($file['error'] ?? UPLOAD_ERR_NO_FILE) === UPLOAD_ERR_NO_FILE) {
+        return null;
+    }
+    if (($file['error'] ?? UPLOAD_ERR_OK) !== UPLOAD_ERR_OK) {
+        throw new Exception('อัปโหลดรูปภาพไม่สำเร็จ');
+    }
+    if (($file['size'] ?? 0) > 5 * 1024 * 1024) {
+        throw new Exception('รูปภาพต้องมีขนาดไม่เกิน 5 MB');
+    }
+    $allowed_ext  = ['jpg', 'jpeg', 'png', 'gif', 'webp'];
+    $allowed_mime = ['image/jpeg', 'image/png', 'image/gif', 'image/webp'];
+    $ext = strtolower(pathinfo($file['name'], PATHINFO_EXTENSION));
+    if (!in_array($ext, $allowed_ext, true)) {
+        throw new Exception('รองรับเฉพาะไฟล์รูปภาพ JPG, PNG, GIF, WEBP เท่านั้น');
+    }
+    $finfo = finfo_open(FILEINFO_MIME_TYPE);
+    $mime  = finfo_file($finfo, $file['tmp_name']);
+    finfo_close($finfo);
+    if (!in_array($mime, $allowed_mime, true)) {
+        throw new Exception('ชนิดไฟล์รูปภาพไม่ถูกต้อง');
+    }
+    $dir = __DIR__ . '/../uploads/lms/questions/';
+    if (!is_dir($dir)) {
+        mkdir($dir, 0755, true);
+    }
+    if (!file_exists($dir . '.htaccess')) {
+        file_put_contents($dir . '.htaccess', "Options -Indexes -ExecCGI\n<FilesMatch \"\\.(php|phtml|phar|php3|php4|php5|php7)$\">\n    Require all denied\n</FilesMatch>\n");
+    }
+    $fname = $prefix . bin2hex(random_bytes(8)) . '.' . $ext;
+    if (!move_uploaded_file($file['tmp_name'], $dir . $fname)) {
+        throw new Exception('บันทึกรูปภาพไม่สำเร็จ');
+    }
+    return $fname;
+}
+
+function lms_render_unit_exam_tabs(int $unit_id, string $active, int $pre_count, int $post_count, string $base_path = ''): string {
+    $tabs = [
+        'pre'      => ['url' => "{$base_path}/lms/pre_exam.php?unit_id={$unit_id}",      'label' => 'ข้อสอบก่อนเรียน', 'icon' => 'fas fa-clipboard-list',  'badge' => $pre_count,  'active_cls' => 'bg-blue-600 text-white shadow-md shadow-blue-200'],
+        'post'     => ['url' => "{$base_path}/lms/post_exam.php?unit_id={$unit_id}",     'label' => 'ข้อสอบหลังเรียน', 'icon' => 'fas fa-clipboard-check', 'badge' => $post_count, 'active_cls' => 'bg-rose-600 text-white shadow-md shadow-rose-200'],
+        'settings' => ['url' => "{$base_path}/lms/exam_settings.php?unit_id={$unit_id}", 'label' => 'ตั้งค่าการสอบ',    'icon' => 'fas fa-cog',             'badge' => null,        'active_cls' => 'bg-slate-700 text-white shadow-md shadow-slate-200'],
+    ];
+    $h = '<div class="flex flex-wrap gap-2 mb-5 bg-white p-1.5 rounded-2xl border border-slate-100 shadow-sm">';
+    foreach ($tabs as $key => $t) {
+        $is = ($key === $active);
+        $cls = $is ? $t['active_cls'] : 'text-slate-600 hover:bg-slate-50';
+        $badge = $t['badge'] !== null
+            ? '<span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-black ' . ($is ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600') . '">' . (int)$t['badge'] . '</span>'
+            : '';
+        $h .= '<a href="' . htmlspecialchars($t['url'], ENT_QUOTES, 'UTF-8') . '" class="inline-flex items-center px-4 py-2 rounded-xl text-xs font-bold transition-all ' . $cls . '"><i class="' . $t['icon'] . ' mr-1.5"></i>' . $t['label'] . $badge . '</a>';
+    }
+    $h .= '</div>';
+    return $h;
+}
+
+function lms_render_subject_exam_tabs(int $subject_id, string $active, int $mid_count, int $final_count, string $base_path = ''): string {
+    $tabs = [
+        'midterm'  => ['url' => "{$base_path}/lms/midterm_exam.php?subject_id={$subject_id}",           'label' => 'ข้อสอบกลางภาค',         'icon' => 'fas fa-clipboard-list',  'badge' => $mid_count,   'active_cls' => 'bg-indigo-600 text-white shadow-md shadow-indigo-200'],
+        'final'    => ['url' => "{$base_path}/lms/final_exam.php?subject_id={$subject_id}",             'label' => 'ข้อสอบปลายภาค',         'icon' => 'fas fa-award',           'badge' => $final_count, 'active_cls' => 'bg-amber-500 text-white shadow-md shadow-amber-200'],
+        'settings' => ['url' => "{$base_path}/lms/midterm_final_settings.php?subject_id={$subject_id}", 'label' => 'ตั้งค่ากลางภาค–ปลายภาค', 'icon' => 'fas fa-cog',             'badge' => null,         'active_cls' => 'bg-slate-700 text-white shadow-md shadow-slate-200'],
+    ];
+    $h = '<div class="flex flex-wrap gap-2 mb-5 bg-white p-1.5 rounded-2xl border border-slate-100 shadow-sm">';
+    foreach ($tabs as $key => $t) {
+        $is = ($key === $active);
+        $cls = $is ? $t['active_cls'] : 'text-slate-600 hover:bg-slate-50';
+        $badge = $t['badge'] !== null
+            ? '<span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-black ' . ($is ? 'bg-white/20 text-white' : 'bg-slate-100 text-slate-600') . '">' . (int)$t['badge'] . '</span>'
+            : '';
+        $h .= '<a href="' . htmlspecialchars($t['url'], ENT_QUOTES, 'UTF-8') . '" class="inline-flex items-center px-4 py-2 rounded-xl text-xs font-bold transition-all ' . $cls . '"><i class="' . $t['icon'] . ' mr-1.5"></i>' . $t['label'] . $badge . '</a>';
+    }
+    $h .= '</div>';
+    return $h;
+}
+
+function lms_render_exam_preview_modal(): string {
+    return <<<'HTML'
+<div id="previewModal" class="fixed inset-0 z-50 hidden items-center justify-center p-4" style="background:rgba(0,0,0,0.5)">
+  <div class="bg-white rounded-2xl shadow-2xl w-full max-w-2xl max-h-[90vh] flex flex-col overflow-hidden">
+    <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-white">
+      <div class="flex items-center gap-2">
+        <i class="fas fa-eye text-violet-600"></i>
+        <h3 id="previewModalTitle" class="font-black text-slate-800 text-sm">ตัวอย่างข้อสอบแบบนักเรียน</h3>
+      </div>
+      <div class="flex items-center gap-4">
+        <label class="flex items-center gap-1.5 text-xs font-bold text-slate-600 cursor-pointer">
+          <input type="checkbox" id="previewShowKey" checked onchange="renderPreviewContent()" class="accent-emerald-600">
+          แสดงเฉลย
+        </label>
+        <button type="button" onclick="closeModal('previewModal')" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times text-lg"></i></button>
+      </div>
+    </div>
+    <div id="previewModalBody" class="p-6 space-y-4 overflow-y-auto flex-1"></div>
+    <div class="px-6 py-3 border-t border-slate-100 bg-slate-50 flex justify-end">
+      <button type="button" onclick="closeModal('previewModal')" class="px-4 py-2 bg-slate-700 text-white text-xs font-bold rounded-xl hover:bg-slate-800 transition-all">ปิดตัวอย่าง</button>
+    </div>
+  </div>
+</div>
+HTML;
 }
 
 function lms_log_activity(PDO $pdo, string $action, string $targetType, int $targetId, $old = null, $new = null): void {

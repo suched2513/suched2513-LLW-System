@@ -42,6 +42,21 @@ function lms_parse_lines(string $raw): array {
 
 if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $action = $_POST['action'] ?? '';
+
+    if ($action === 'bulk_delete') {
+        $ids = array_values(array_filter(array_map('intval', $_POST['ids'] ?? []), fn($v) => $v > 0));
+        if (!empty($ids)) {
+            $ph = implode(',', array_fill(0, count($ids), '?'));
+            $stmt = $pdo->prepare("DELETE FROM lms_midterm_questions WHERE subject_id=? AND id IN ($ph)");
+            $stmt->execute(array_merge([$subject_id], $ids));
+            $deleted = $stmt->rowCount();
+            $msg = "success:ลบข้อสอบที่เลือกแล้ว $deleted ข้อ";
+        } else {
+            $msg = 'error:กรุณาเลือกข้อสอบที่ต้องการลบ';
+        }
+        header('Location: midterm_exam.php?subject_id='.$subject_id.'&msg='.urlencode($msg)); exit();
+    }
+
     if ($action === 'import' && !empty($_FILES['csv_file']['name'])) {
         $parsed = lms_parse_exam_csv($_FILES['csv_file']['tmp_name']);
         if (!$parsed['ok']) {
@@ -71,7 +86,8 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
             exit();
         } catch (Throwable $e) {
             if ($pdo->inTransaction()) $pdo->rollBack();
-            header('Location: midterm_exam.php?subject_id='.$subject_id.'&msg='.urlencode('error:เกิดข้อผิดพลาดในการบันทึก: ' . $e->getMessage()));
+            error_log('[LMS midterm import] ' . $e->getMessage());
+            header('Location: midterm_exam.php?subject_id='.$subject_id.'&msg='.urlencode('error:เกิดข้อผิดพลาดในการบันทึกข้อมูล'));
             exit();
         }
     }
@@ -80,14 +96,7 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
     $qtype = array_key_exists($_POST['question_type'] ?? '', $question_types) ? $_POST['question_type'] : 'choice';
     $id    = (int)($_POST['id'] ?? 0);
 
-    $qimg = $_POST['old_qimg'] ?? null;
-    if (!empty($_FILES['question_img']['name'])) {
-        $ext = pathinfo($_FILES['question_img']['name'], PATHINFO_EXTENSION);
-        $qimg = uniqid('mq_').'.'.$ext;
-        $dir = __DIR__.'/../uploads/lms/questions/';
-        if (!is_dir($dir)) mkdir($dir, 0777, true);
-        move_uploaded_file($_FILES['question_img']['tmp_name'], $dir.$qimg);
-    }
+    $qimg = !empty($_POST['remove_qimg']) ? null : (trim($_POST['old_qimg'] ?? '') ?: null);
 
     // Per-type field extraction
     $c = [1=>'',2=>'',3=>'',4=>'',5=>''];
@@ -95,6 +104,10 @@ if ($_SERVER['REQUEST_METHOD'] === 'POST') {
 
     try {
         if (!$qtext) throw new Exception('กรุณาระบุคำถาม');
+
+        if (!empty($_FILES['question_img']['name'])) {
+            $qimg = lms_save_question_image($_FILES['question_img'], 'mq_');
+        }
 
         if (in_array($qtype, ['choice','multi_choice'], true)) {
             $c = [1=>trim($_POST['choice1']??''),2=>trim($_POST['choice2']??''),3=>trim($_POST['choice3']??''),4=>trim($_POST['choice4']??''),5=>trim($_POST['choice5']??'')];
@@ -147,6 +160,10 @@ $st->execute([$subject_id]);
 $questions = $st->fetchAll();
 $total = count($questions);
 
+$stFinalCnt = $pdo->prepare("SELECT COUNT(*) FROM lms_final_questions WHERE subject_id=?");
+$stFinalCnt->execute([$subject_id]);
+$final_total = (int)$stFinalCnt->fetchColumn();
+
 $pageTitle    = 'ข้อสอบกลางภาค';
 $pageSubtitle = htmlspecialchars($subject['subject_name'],ENT_QUOTES,'UTF-8');
 $activeSystem = 'lms';
@@ -160,7 +177,7 @@ require_once __DIR__ . '/../components/layout_start.php';
 });</script>
 <?php endif; ?>
 
-<div class="flex flex-wrap items-center justify-between gap-4 mb-6">
+<div class="flex flex-wrap items-center justify-between gap-4 mb-4">
   <div class="flex items-center gap-3">
     <div class="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg bg-gradient-to-br from-indigo-500 to-indigo-700">
       <i class="fas fa-clipboard-list text-white"></i>
@@ -172,6 +189,11 @@ require_once __DIR__ . '/../components/layout_start.php';
     </div>
   </div>
   <div class="flex gap-2 flex-wrap">
+    <?php if ($total > 0): ?>
+    <button type="button" onclick="openPreviewModal(_allQuestions, 'ตัวอย่างข้อสอบกลางภาค (<?=$total?> ข้อ)', '<?=$base_path?>/uploads/lms/questions/')" class="px-3 py-2 bg-violet-100 text-violet-700 text-xs font-bold rounded-xl hover:bg-violet-200 transition-all">
+      <i class="fas fa-eye mr-1"></i> ดูตัวอย่าง
+    </button>
+    <?php endif; ?>
     <a href="midterm_exam.php?subject_id=<?=$subject_id?>&template=1" class="px-3 py-2 bg-slate-100 text-slate-600 text-xs font-bold rounded-xl hover:bg-slate-200 transition-all">
       <i class="fas fa-download mr-1"></i> Template CSV
     </a>
@@ -186,13 +208,30 @@ require_once __DIR__ . '/../components/layout_start.php';
     </button>
   </div>
 </div>
+
+<?=lms_render_subject_exam_tabs($subject_id, 'midterm', $total, $final_total, $base_path)?>
+
 <p class="text-xs text-slate-400 mb-4"><i class="fas fa-info-circle mr-1"></i>Import/Export CSV รองรับเฉพาะข้อสอบประเภท "ปรนัยหนึ่งคำตอบ" — ประเภทอื่นให้เพิ่มผ่านฟอร์มโดยตรง</p>
+
+<form id="bulkDeleteForm" method="POST">
+<input type="hidden" name="action" value="bulk_delete">
+<input type="hidden" name="subject_id" value="<?=$subject_id?>">
+
+<div id="bulkBar" class="hidden items-center justify-between gap-3 mb-3 px-4 py-2.5 bg-rose-50 border border-rose-200 rounded-2xl">
+  <span class="text-xs font-bold text-rose-700"><i class="fas fa-check-square mr-1.5"></i>เลือกอยู่ <span id="bulkCount">0</span> ข้อ</span>
+  <button type="button" onclick="submitBulkDelete()" class="px-3 py-1.5 bg-rose-600 text-white text-xs font-bold rounded-xl hover:bg-rose-700 transition-all">
+    <i class="fas fa-trash mr-1"></i> ลบที่เลือกทั้งหมด
+  </button>
+</div>
 
 <div class="bg-white rounded-2xl shadow-xl shadow-slate-100/50 border border-slate-100 overflow-hidden">
   <table class="w-full text-sm">
     <thead class="bg-slate-50 text-xs text-slate-400 font-black uppercase tracking-wider">
       <tr>
-        <th class="px-5 py-3 w-12 text-center">#</th>
+        <th class="px-4 py-3 w-10 text-center">
+          <input type="checkbox" id="chkAll" onchange="toggleSelectAll(this)" class="accent-indigo-600 rounded" title="เลือกทั้งหมด">
+        </th>
+        <th class="px-3 py-3 w-12 text-center">#</th>
         <th class="px-5 py-3 text-left">คำถาม</th>
         <th class="px-5 py-3 text-center w-32">ประเภท</th>
         <th class="px-5 py-3 text-center w-28">จัดการ</th>
@@ -200,16 +239,24 @@ require_once __DIR__ . '/../components/layout_start.php';
     </thead>
     <tbody class="divide-y divide-slate-50">
       <?php if (empty($questions)): ?>
-      <tr><td colspan="4" class="py-16 text-center text-slate-300"><i class="fas fa-clipboard text-4xl mb-3 block opacity-30"></i>ยังไม่มีข้อสอบ</td></tr>
+      <tr><td colspan="5" class="py-16 text-center text-slate-300"><i class="fas fa-clipboard text-4xl mb-3 block opacity-30"></i>ยังไม่มีข้อสอบ</td></tr>
       <?php endif; ?>
       <?php foreach ($questions as $i => $q):
         $qtype = $q['question_type'] ?? 'choice';
         $meta  = $question_types[$qtype] ?? ['label'=>$qtype,'icon'=>'bi-question'];
       ?>
       <tr class="hover:bg-slate-50/50 transition-colors">
-        <td class="px-5 py-3 text-center text-slate-400"><?=$i+1?></td>
+        <td class="px-4 py-3 text-center">
+          <input type="checkbox" name="ids[]" value="<?=(int)$q['id']?>" onchange="updateBulkBar()" class="q-chk accent-indigo-600 rounded">
+        </td>
+        <td class="px-3 py-3 text-center text-slate-400"><?=$i+1?></td>
         <td class="px-5 py-3">
-          <div class="font-medium text-slate-700 text-xs"><?=htmlspecialchars(mb_substr($q['question_text'],0,100),ENT_QUOTES,'UTF-8')?></div>
+          <div class="font-medium text-slate-700 text-xs flex items-center gap-1.5 flex-wrap">
+            <span><?=htmlspecialchars(mb_substr($q['question_text'],0,100),ENT_QUOTES,'UTF-8')?></span>
+            <?php if (!empty($q['question_img'])): ?>
+            <span class="px-1.5 py-0.5 bg-violet-50 text-violet-600 rounded text-[10px] font-bold"><i class="fas fa-image mr-0.5"></i>มีรูป</span>
+            <?php endif; ?>
+          </div>
           <?php if ($qtype === 'choice'): ?>
           <div class="flex flex-wrap gap-1 mt-1">
             <?php for ($n=1;$n<=5;$n++): if ($n===5 && empty($q['choice5'])) continue; ?>
@@ -227,9 +274,9 @@ require_once __DIR__ . '/../components/layout_start.php';
         </td>
         <td class="px-5 py-3">
           <div class="flex gap-2 justify-center">
-            <button onclick="openEdit(<?=htmlspecialchars(json_encode($q),ENT_QUOTES,'UTF-8')?>)"
+            <button type="button" onclick="openEdit(<?=htmlspecialchars(json_encode($q),ENT_QUOTES,'UTF-8')?>)"
               class="px-2.5 py-1.5 bg-amber-400 text-white text-xs font-bold rounded-lg hover:bg-amber-500 transition-all"><i class="fas fa-edit"></i></button>
-            <button onclick="confirmDel('midterm_exam.php?action=delete&id=<?=$q['id']?>&subject_id=<?=$subject_id?>')"
+            <button type="button" onclick="confirmDel('midterm_exam.php?action=delete&id=<?=$q['id']?>&subject_id=<?=$subject_id?>')"
               class="px-2.5 py-1.5 bg-rose-500 text-white text-xs font-bold rounded-lg hover:bg-rose-600 transition-all"><i class="fas fa-trash"></i></button>
           </div>
         </td>
@@ -238,13 +285,14 @@ require_once __DIR__ . '/../components/layout_start.php';
     </tbody>
   </table>
 </div>
+</form>
 
 <?php foreach ([['add','เพิ่มข้อสอบกลางภาค'],['edit','แก้ไขข้อสอบ']] as [$mid,$mtitle]): ?>
 <div id="<?=$mid?>Modal" class="fixed inset-0 z-50 hidden items-center justify-center p-4" style="background:rgba(0,0,0,0.4)">
   <div class="bg-white rounded-2xl shadow-2xl w-full max-w-xl max-h-[90vh] overflow-y-auto">
     <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100 sticky top-0 bg-white z-10">
       <h3 class="font-black text-slate-800"><i class="fas fa-clipboard-list mr-2 text-indigo-500"></i><?=$mtitle?></h3>
-      <button onclick="closeModal('<?=$mid?>Modal')" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times text-lg"></i></button>
+      <button type="button" onclick="closeModal('<?=$mid?>Modal')" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times text-lg"></i></button>
     </div>
     <form method="POST" enctype="multipart/form-data" class="p-6 space-y-4">
       <input type="hidden" name="action" value="<?=$mid?>">
@@ -269,6 +317,18 @@ require_once __DIR__ . '/../components/layout_start.php';
         <label class="block text-xs font-black text-slate-500 mb-1">คำถาม <span class="text-rose-500">*</span></label>
         <textarea name="question_text" id="<?=$mid?>_qtext" rows="3" required class="w-full border border-slate-200 rounded-xl px-3 py-2 text-sm focus:ring-2 focus:ring-indigo-400 outline-none resize-none" placeholder="พิมพ์คำถาม..."></textarea>
       </div>
+      <div>
+        <label class="block text-xs font-black text-slate-500 mb-1">รูปภาพประกอบคำถาม <span class="font-normal text-slate-400">(ไม่บังคับ — JPG, PNG, WEBP ไม่เกิน 5MB)</span></label>
+        <?php if ($mid === 'edit'): ?>
+        <div id="eq_img_preview" class="hidden mb-2 p-2 bg-slate-50 border border-slate-200 rounded-xl flex items-center gap-3">
+          <img id="eq_img_tag" src="" alt="" class="h-14 rounded-lg border border-slate-200">
+          <label class="flex items-center gap-1.5 text-xs text-rose-600 font-bold cursor-pointer">
+            <input type="checkbox" name="remove_qimg" id="eq_remove_img" value="1" class="accent-rose-600"> ลบรูปภาพนี้
+          </label>
+        </div>
+        <?php endif; ?>
+        <input type="file" name="question_img" accept="image/jpeg,image/png,image/gif,image/webp" class="w-full border border-slate-200 rounded-xl px-3 py-1.5 text-xs">
+      </div>
       <div id="<?=$mid?>_fields"></div>
       <div class="flex justify-end gap-3 pt-2">
         <button type="button" onclick="closeModal('<?=$mid?>Modal')" class="px-4 py-2 border border-slate-200 text-slate-600 text-xs font-bold rounded-xl hover:bg-slate-50 transition-all">ยกเลิก</button>
@@ -283,7 +343,7 @@ require_once __DIR__ . '/../components/layout_start.php';
   <div class="bg-white rounded-2xl shadow-2xl w-full max-w-sm">
     <div class="flex items-center justify-between px-6 py-4 border-b border-slate-100">
       <h3 class="font-black text-slate-800"><i class="fas fa-file-import mr-2 text-emerald-500"></i>Import CSV</h3>
-      <button onclick="closeModal('importModal')" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times text-lg"></i></button>
+      <button type="button" onclick="closeModal('importModal')" class="text-slate-400 hover:text-slate-600"><i class="fas fa-times text-lg"></i></button>
     </div>
     <form method="POST" enctype="multipart/form-data" class="p-6">
       <input type="hidden" name="action" value="import">
@@ -305,7 +365,10 @@ require_once __DIR__ . '/../components/layout_start.php';
   </div>
 </div>
 
+<?=lms_render_exam_preview_modal()?>
+
 <script>
+const _allQuestions = <?=json_encode($questions, JSON_UNESCAPED_UNICODE)?>;
 <?=lms_exam_admin_js_helpers()?>
 
 function openAddModal() {
@@ -322,6 +385,16 @@ function openEdit(q){
   const qtype = q.question_type || 'choice';
   document.getElementById('edit_qtype').value = qtype;
   document.getElementById('edit_qtype_hidden').value = qtype;
+  const imgBox = document.getElementById('eq_img_preview');
+  const imgTag = document.getElementById('eq_img_tag');
+  const rmChk  = document.getElementById('eq_remove_img');
+  if (rmChk) rmChk.checked = false;
+  if (q.question_img && imgBox && imgTag) {
+    imgTag.src = '<?=$base_path?>/uploads/lms/questions/' + q.question_img;
+    imgBox.classList.remove('hidden');
+  } else if (imgBox) {
+    imgBox.classList.add('hidden');
+  }
   renderQFields('edit', q);
   openModal('editModal');
 }

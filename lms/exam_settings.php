@@ -68,7 +68,7 @@ require_once __DIR__ . '/../components/layout_start.php';
 });</script>
 <?php endif; ?>
 
-<div class="flex items-center gap-3 mb-6">
+<div class="flex items-center gap-3 mb-4">
   <div class="w-10 h-10 rounded-xl flex items-center justify-center shadow-lg bg-gradient-to-br from-slate-500 to-slate-700">
     <i class="fas fa-cog text-white"></i>
   </div>
@@ -78,6 +78,8 @@ require_once __DIR__ . '/../components/layout_start.php';
     <p class="text-xs text-slate-400">หน่วย: <?=htmlspecialchars($unit['unit_name'],ENT_QUOTES,'UTF-8')?> · <?=htmlspecialchars($subject['subject_name'] ?? '',ENT_QUOTES,'UTF-8')?></p>
   </div>
 </div>
+
+<?=lms_render_unit_exam_tabs($unit_id, 'settings', $pre_total, $post_total, $base_path)?>
 
 <div class="grid grid-cols-1 lg:grid-cols-2 gap-5">
   <div class="bg-white rounded-2xl shadow-xl shadow-slate-100/50 border border-slate-100 p-6">
@@ -112,7 +114,7 @@ require_once __DIR__ . '/../components/layout_start.php';
           </div>
           <p class="text-xs text-blue-500 mt-1">สุ่มชุดใหม่ทุกครั้งที่นักเรียนเข้าทำข้อสอบ</p>
         </div>
-        <p class="text-xs text-blue-600"><i class="fas fa-info-circle mr-1"></i>สอบได้ไม่จำกัดครั้ง จนกว่าจะผ่าน</p>
+        <p class="text-xs text-blue-600"><i class="fas fa-info-circle mr-1"></i>สอบได้ 1 ครั้ง เพื่อวัดความรู้พื้นฐานก่อนเรียน (ผ่านอัตโนมัติ ค่าเกณฑ์ด้านบนใช้สำหรับอ้างอิงในรายงาน)</p>
       </div>
 
       <div class="rounded-xl p-4 bg-rose-50 border border-rose-100 space-y-3">
@@ -185,7 +187,7 @@ require_once __DIR__ . '/../components/layout_start.php';
     <div class="bg-white rounded-2xl shadow-xl shadow-slate-100/50 border border-slate-100 p-5" style="border-left:4px solid #0288D1">
       <div class="text-xs text-slate-400 mb-1">การตั้งค่าปัจจุบัน — ก่อนเรียน</div>
       <div class="text-3xl font-black text-blue-600"><?=$s['pre_pass_score']??'—'?><span class="text-base font-normal text-slate-400"> / <?=$pre_total?> ข้อ</span></div>
-      <div class="text-xs text-slate-400 mt-1">สอบได้ไม่จำกัดครั้ง</div>
+      <div class="text-xs text-slate-400 mt-1">สอบได้ 1 ครั้ง (ผ่านอัตโนมัติ)</div>
     </div>
     <div class="bg-white rounded-2xl shadow-xl shadow-slate-100/50 border border-slate-100 p-5" style="border-left:4px solid #EF5350">
       <div class="text-xs text-slate-400 mb-1">การตั้งค่าปัจจุบัน — หลังเรียน</div>
